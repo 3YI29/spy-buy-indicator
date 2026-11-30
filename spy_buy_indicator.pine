@@ -1,0 +1,99 @@
+//@version=6
+indicator("SPY买点指标 (RSI · BOLL · KDJ 星级共振 + 60日钻石)", shorttitle = "SPY买点", overlay = true)
+
+int rsiLen = input.int(14, "RSI 周期", minval = 2, group = "RSI")
+float rsiLimit = input.float(20, "RSI 小于", group = "RSI", tooltip = "原按 SPY 设计为 20；其他标的若很少出三星，可适当调高至 25~30。")
+int bbLen = input.int(20, "BOLL 周期", minval = 2, group = "BOLL")
+float bbMult = input.float(2.0, "BOLL 标准差倍数", minval = 0.1, step = 0.1, group = "BOLL")
+bool showBands = input.bool(false, "显示布林三轨", group = "BOLL")
+int kdjLen = input.int(9, "KDJ RSV 周期", minval = 2, group = "KDJ")
+int kSmooth = input.int(3, "K 平滑周期", minval = 1, group = "KDJ")
+int dSmooth = input.int(3, "D 平滑周期", minval = 1, group = "KDJ")
+float jLimit = input.float(0, "J 小于", group = "KDJ")
+string mode = input.string("每根满足的 K 线", "标记与提醒频率", options = ["每根满足的 K 线", "仅星级变化"], group = "显示与提醒")
+int minStars = input.int(1, "最少显示及提醒星数", minval = 1, maxval = 3, group = "显示与提醒")
+
+float rsi = ta.rsi(close, rsiLen)
+float basis = ta.sma(close, bbLen)
+float deviation = bbMult * ta.stdev(close, bbLen)
+float lower = basis - deviation
+float upper = basis + deviation
+float highest = ta.highest(high, kdjLen)
+float lowest = ta.lowest(low, kdjLen)
+bool kdjReady = bar_index >= kdjLen - 1
+float rsv = kdjReady ? (highest > lowest ? 100 * (close - lowest) / (highest - lowest) : 50.0) : na
+// Chinese-style recursive SMA(X,N,1); K and D start at 50.
+// This is not the simple-average smoothing used by some STOCH scripts.
+var float k = 50.0
+var float d = 50.0
+if not na(rsv)
+    k := (nz(k[1], 50.0) * (kSmooth - 1) + rsv) / kSmooth
+    d := (nz(d[1], 50.0) * (dSmooth - 1) + k) / dSmooth
+float j = kdjReady ? 3 * k - 2 * d : na
+
+bool ready = not na(rsi) and not na(lower) and not na(j)
+bool rsiHit = ready and rsi < rsiLimit
+bool kdjHit = ready and j < jLimit
+// A wick touch or any excursion below the CURRENT bar's final lower band counts.
+bool bollHit = ready and low <= lower
+int stars = (rsiHit ? 1 : 0) + (kdjHit ? 1 : 0) + (bollHit ? 1 : 0)
+bool changed = stars != nz(stars[1], 0)
+bool event = barstate.isconfirmed and ready and stars >= minStars and (mode == "每根满足的 K 线" or changed)
+bool one = event and stars == 1
+bool two = event and stars == 2
+bool three = event and stars == 3
+
+plotshape(one, title = "一星买点", style = shape.labelup, location = location.belowbar, color = na, text = "★", textcolor = color.gray, size = size.tiny)
+plotshape(two, title = "二星买点", style = shape.labelup, location = location.belowbar, color = na, text = "★★", textcolor = color.orange, size = size.tiny)
+plotshape(three, title = "三星买点", style = shape.labelup, location = location.belowbar, color = na, text = "★★★", textcolor = color.green, size = size.small)
+plot(showBands ? basis : na, "BOLL 中轨", color = color.new(color.gray, 40))
+plot(showBands ? upper : na, "BOLL 上轨", color = color.new(color.blue, 30))
+plot(showBands ? lower : na, "BOLL 下轨", color = color.new(color.blue, 30))
+// Data Window values do not distort the price scale. Scores are close-only.
+plot(rsi, "RSI 值", display = display.data_window)
+plot(j, "KDJ J 值", display = display.data_window)
+plot(lower, "下轨数值", display = display.data_window)
+plot(barstate.isconfirmed and ready ? stars : na, "收盘星数", display = display.data_window)
+plot(barstate.isconfirmed and ready ? (rsiHit ? 1 : 0) : na, "RSI 达标", display = display.data_window)
+plot(barstate.isconfirmed and ready ? (kdjHit ? 1 : 0) : na, "J 达标", display = display.data_window)
+plot(barstate.isconfirmed and ready ? (bollHit ? 1 : 0) : na, "下轨达标", display = display.data_window)
+
+alertcondition(one, "一星买点", "{{ticker}} {{interval}} 一星买点：三个条件恰好满足一个。收盘 {{close}}")
+alertcondition(two, "二星买点", "{{ticker}} {{interval}} 二星买点：三个条件恰好满足两个。收盘 {{close}}")
+alertcondition(three, "三星买点", "{{ticker}} {{interval}} 三星买点：RSI、J、布林下轨三个条件同时满足。收盘 {{close}}")
+alertcondition(event, "任意星级买点", "{{ticker}} {{interval}} 出现星级买点，请查看图表。收盘 {{close}}")
+if event
+    string details = (rsiHit ? " RSI" : "") + (kdjHit ? " J" : "") + (bollHit ? " BOLL下轨" : "")
+    alert(syminfo.tickerid + " | " + timeframe.period + " | " + str.tostring(stars) + "星买点 | 满足:" + details + " | RSI=" + str.tostring(rsi, "#.##") + " J=" + str.tostring(j, "#.##") + " 下轨=" + str.tostring(lower, format.mintick), alert.freq_once_per_bar_close)
+
+// 钻石：仅在1日图运行，确保60根K线就是60日均线。
+// 钻石用法（个人交易计划）：
+// 1. 钻石出现当天，计划按当天收盘价格买入。
+// 2. 预期第二天大概率能盈利走人；此预期尚未经过回测验证。
+// 3. 止损参考价设为买入成本价。
+bool showDiamond = input.bool(true, "显示首次回踩钻石（仅1日图）", group = "60日均线钻石")
+bool showMA60 = input.bool(true, "显示60日均线（仅1日图）", group = "60日均线钻石")
+float nearPct = input.float(0.4, "均线附近范围（±%）", minval = 0.0, maxval = 20.0, step = 0.1, group = "60日均线钻石")
+float resetPct = input.float(3.0, "重新计数：收盘高于均线（%）", minval = 0.1, maxval = 50.0, step = 0.1, group = "60日均线钻石", tooltip = "须大于附近范围；若设置过小，实际采用附近范围加0.1%。")
+bool isOneDay = timeframe.isdaily and timeframe.multiplier == 1
+float ma60 = ta.sma(close, 60)
+float nearTop = ma60 * (1 + nearPct / 100)
+float nearBottom = ma60 * (1 - nearPct / 100)
+float resetTop = ma60 * (1 + math.max(resetPct, nearPct + 0.1) / 100)
+var bool diamondArmed = false
+bool diamondHit = false
+if isOneDay and barstate.isconfirmed and not na(ma60)
+    // 首次进入区域即消耗本轮机会；整根跳空到区域下方不算触及。
+    if diamondArmed and low <= nearTop
+        diamondHit := close[1] > nearTop[1] and low < close[1] and high >= nearBottom
+        diamondArmed := false
+    // 触及当根不重新激活，避免连续提示。
+    else if not diamondArmed and low > nearTop and close >= resetTop
+        diamondArmed := true
+
+plot(isOneDay and showMA60 ? ma60 : na, "60日均线", color = color.orange, linewidth = 2)
+// 放在K线上方，避免与下方的星级重叠。
+plotshape(showDiamond and diamondHit, title = "首次回踩60日均线钻石", style = shape.diamond, location = location.abovebar, color = color.aqua, size = size.small)
+alertcondition(showDiamond and diamondHit, "60日均线首次回踩", "{{ticker}} 首次从上方触及60日均线附近。收盘 {{close}}")
+if showDiamond and diamondHit
+    alert(syminfo.tickerid + " | 60日均线首次回踩钻石 | 收盘=" + str.tostring(close, format.mintick) + " MA60=" + str.tostring(ma60, format.mintick), alert.freq_once_per_bar_close)
